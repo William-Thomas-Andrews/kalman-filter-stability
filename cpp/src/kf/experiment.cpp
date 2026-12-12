@@ -1,9 +1,13 @@
 #include "kf/experiment.hpp"
 #include "kf/flop_counter.hpp"
 #include "kf/precision.hpp"
+#include "kf/sensor.hpp"
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
 #include <random>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,7 +59,6 @@ Experiment<TYPE>::Experiment(uint32_t totalSteps) {
         data[i] = std::vector<double>({new_x + dist(gen), new_y + dist(gen), new_x, new_y}); // Two Gaussian noise measurements with their corresponding truth values
     }
 
-
     // Write data
     std::string fileNameMeasurement = "measurements.txt";
     io::writeData(data, fileNameMeasurement);
@@ -66,9 +69,74 @@ Experiment<TYPE>::Experiment(uint32_t totalSteps) {
 
 template <typename TYPE>
 requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+void Experiment<TYPE>::producer() {
+    const auto& measurementData = sensor.getMeasurementData();
+
+    // Generate random timesteps (milliseconds)
+    constexpr double MAX_DURATION = 2.0; // milliseconds
+    std::mt19937 gen(std::random_device{}());
+    std::uniform_real_distribution<double> dist(0.0, MAX_DURATION);
+
+    // Random blips of time spaced
+    while (true) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int32_t>(dist(gen))));
+        std::unique_lock<std::mutex> lk(measurementLock);
+        if (measurementIndex == measurementData.size()) {
+            return;
+        }
+        auto reading = measurementData[measurementIndex++];
+        measurementQueue.push(reading);
+        if (measurementIndex == measurementData.size()) {
+            measurementQueue.signalShutdown();
+            return;
+        }
+    }
+}
+
+template <typename TYPE>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+void Experiment<TYPE>::consumer() {
+    while (true) {
+        Measurement<TYPE, M> measurement;
+        bool res = measurementQueue.wait_and_pop(measurement);
+        if (!res) { // If shutdown signaled
+            return;
+        }
+
+        // Kalman filter single step
+        simpleResult.push_back(simpleFilter.runSingleStep(measurement, CovarianceUpdate::Simple));
+        josephResult.push_back(josephFilter.runSingleStep(measurement, CovarianceUpdate::Joseph));
+    }
+}
+
+template <typename TYPE>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 void Experiment<TYPE>::run(size_t maxCsvRows) {
     // Parse measurement file, feed to sensor
     sensor.parseMeasurements();
+
+    // Set up filters
+    simpleFilter = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
+    josephFilter = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
+
+    // Set 50 producer workers (reading and sending sensor measuremnts) that randomly go on and off such that 1-50 of them are active at one time, each reading the next piece of data, adding it to the queue each time
+    const int numThreads = 100;
+    std::vector<std::thread> threads;
+    threads.reserve(numThreads);
+    for (int i = 0; i < numThreads; i++) {
+        threads.emplace_back(&Experiment<TYPE>::producer, this);
+    }
+
+    // Activate filter consumer one consumer that reads the queue and processes in filter
+    std::thread mainThread(&Experiment::consumer, this);
+
+    for (auto& t : threads) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+
+    mainThread.join();
 
     // Run the same measurements through both covariance update forms
     // KalmanFilter<TYPE> simpleFilter(0.5, 0.2, 0, 0, 0.03, 0.05, delaySteps);
@@ -81,17 +149,14 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
     // KalmanFilter<TYPE> simpleFilter(0.5, 0.2, 0.0, 0.0, 0.0000000596046, 0.05, delaySteps);
     // KalmanFilter<TYPE> josephFilter(0.5, 0.2, 0.0, 0.0, 0.0000000596046, 0.05, delaySteps);
 
-    KalmanFilter<TYPE> simpleFilter(0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps);
-    KalmanFilter<TYPE> josephFilter(0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps);
-    
     // Time and count FLOPs for each form (timing also includes run()'s error bookkeeping)
-    FlopTimer simpleTimer;
-    const std::vector<StepResult> simple = simpleFilter.run(sensor, CovarianceUpdate::Simple);
-    simpleTimer.print(std::string(precisionName<TYPE>()) + " simple", simple.size());
+    // FlopTimer simpleTimer;
+    // const std::vector<StepResult> simple = simpleFilter.run(sensor, CovarianceUpdate::Simple);
+    // simpleTimer.print(std::string(precisionName<TYPE>()) + " simple", simple.size());
 
-    FlopTimer josephTimer;
-    const std::vector<StepResult> joseph = josephFilter.run(sensor, CovarianceUpdate::Joseph);
-    josephTimer.print(std::string(precisionName<TYPE>()) + " joseph", joseph.size());
+    // FlopTimer josephTimer;
+    // const std::vector<StepResult> joseph = josephFilter.run(sensor, CovarianceUpdate::Joseph);
+    // josephTimer.print(std::string(precisionName<TYPE>()) + " joseph", joseph.size());
 
     // Export one row per step, both forms side by side, for graphing in Excel
     const std::vector<std::string> header = {
@@ -100,13 +165,13 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
         "joseph_x_err", "joseph_y_err", "joseph_l2_err", "joseph_p_asymmetry"};
 
     // Keep only the last maxCsvRows steps (long-run behaviour); step numbers stay the real ones
-    const size_t firstRow = simple.size() > maxCsvRows ? simple.size() - maxCsvRows : 0;
+    const size_t firstRow = simpleResult.size() > maxCsvRows ? simpleResult.size() - maxCsvRows : 0;
 
     std::vector<std::vector<double>> rows;
-    rows.reserve(simple.size() - firstRow);
-    for (size_t i = firstRow; i < simple.size(); i++) {
-        const StepResult& s = simple[i];
-        const StepResult& j = joseph[i];
+    rows.reserve(simpleResult.size() - firstRow);
+    for (size_t i = firstRow; i < simpleResult.size(); i++) {
+        const StepResult& s = simpleResult[i];
+        const StepResult& j = josephResult[i];
         rows.push_back({static_cast<double>(i + 1),
                         s.x_err, s.y_err, s.l2_err, s.p_asymmetry,
                         j.x_err, j.y_err, j.l2_err, j.p_asymmetry});
@@ -114,7 +179,7 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
 
     const std::string fileName = std::string("results/kf_errors_") + precisionName<TYPE>() + ".csv";
     io::writeCsv(fileName, header, rows);
-    std::cout << "Wrote steps " << firstRow + 1 << "-" << simple.size() << " of " << simple.size()
+    std::cout << "Wrote steps " << firstRow + 1 << "-" << simpleResult.size() << " of " << simpleResult.size()
               << " (" << rows.size() << " rows) to " << fileName << "\n";
 }
 

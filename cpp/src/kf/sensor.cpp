@@ -74,8 +74,13 @@ void Sensor<TYPE, M, N>::parseMeasurements() {
             Matrix<TYPE, M, 1>(std::vector<TYPE>{static_cast<TYPE>(v[0]), static_cast<TYPE>(v[1])}),
             Matrix<double, M, 1>(std::vector<double>{v[2], v[3]}),
             measurementNumber});
-
     }
+}
+
+template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+const std::vector<Measurement<TYPE, M>>& Sensor<TYPE, M, N>::getMeasurementData() {
+    return measurementData;
 }
 
 // Explicit instantiations: definitions live in this .cpp, so every TYPE used

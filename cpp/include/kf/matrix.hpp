@@ -40,11 +40,11 @@ class Matrix {
         /// @brief Copy assignment operator
         Matrix& operator=(const Matrix& other);
 
-        /// @brief Move assignment operator
-        Matrix& operator=(Matrix&& other) noexcept;
-
         /// @brief Move constructor
         Matrix(Matrix&& other) noexcept;
+
+            /// @brief Move assignment operator
+        Matrix& operator=(Matrix&& other) noexcept;
 
         /// @brief Access data element
         TYPE get(int8_t i, int8_t j);

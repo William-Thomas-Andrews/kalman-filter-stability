@@ -40,6 +40,9 @@ class KalmanFilter {
         /// @returns One result per measurement after the delay/history rows
         std::vector<StepResult> run(Sensor<TYPE, M, N>& sensor, CovarianceUpdate form = CovarianceUpdate::Simple);
 
+        /// @brief Run single step
+        StepResult runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form = CovarianceUpdate::Simple);
+
     private:
         /// @brief Filter predict step
         void predict();

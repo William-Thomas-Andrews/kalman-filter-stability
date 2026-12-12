@@ -92,6 +92,8 @@ KalmanFilter<TYPE>::KalmanFilter(const KalmanFilter& other) {
     K = other.K;
 
     I = other.I;
+
+    delaySteps = other.delaySteps;
 }
 
 template <typename TYPE>
@@ -130,6 +132,8 @@ KalmanFilter<TYPE>& KalmanFilter<TYPE>::operator=(const KalmanFilter<TYPE>& othe
     K = other.K;
 
     I = other.I;
+
+    delaySteps = other.delaySteps;
 
     return *this;
 }
@@ -170,6 +174,8 @@ KalmanFilter<TYPE>::KalmanFilter(KalmanFilter&& other) noexcept {
     K = other.K;
 
     I = other.I;
+
+    delaySteps = other.delaySteps;
 }
 
 template <typename TYPE>
@@ -203,11 +209,36 @@ std::vector<StepResult> KalmanFilter<TYPE>::run(Sensor<TYPE, M, N>& sensor, Cova
         }
 
         results.push_back(result);
-
-        // TODO: implement a split second wait timer
     }
 
     return results;
+}
+
+template <typename TYPE>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+StepResult KalmanFilter<TYPE>::runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form) {
+    // Predict step
+    predict();
+
+    // Update step
+    update(measurement.z, form);
+
+    // Calculate error (in double, so the error itself isn't rounded to TYPE)
+    StepResult result;
+    result.x_err = std::abs(measurement.truth[0] - static_cast<double>(x_hat[0]));
+    result.y_err = std::abs(measurement.truth[1] - static_cast<double>(x_hat[1]));
+    result.l2_err = std::hypot(result.x_err, result.y_err);
+
+    // Covariance symmetry: an exact covariance has P_ij == P_ji
+    result.p_asymmetry = 0.0;
+    for (int8_t i = 0; i < N; i++) {
+        for (int8_t j = i + 1; j < N; j++) {
+            const double diff = std::abs(static_cast<double>(P[i, j]) - static_cast<double>(P[j, i]));
+            result.p_asymmetry = std::max(result.p_asymmetry, diff);
+        }
+    }
+
+    return result;
 }
 
 template <typename TYPE>

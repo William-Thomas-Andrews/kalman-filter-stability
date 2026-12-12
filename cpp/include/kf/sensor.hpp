@@ -1,6 +1,7 @@
 #pragma once
 
 #include "matrix.hpp"
+#include "utils/queue.hpp"
 
 #include <iterator>
 #include <sstream>
@@ -22,6 +23,12 @@ struct Measurement {
     uint32_t measurementNum;
 };
 
+template <typename TYPE, int8_t M>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+std::ostream& operator<<(std::ostream& os, const Measurement<TYPE, M>& m) {
+    return os << '#' << m.measurementNum << " z=" << m.z << " truth=" << m.truth;
+}
+
 template <typename TYPE, int8_t M, int8_t N>
 requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 class Sensor {
@@ -40,6 +47,9 @@ class Sensor {
         * @throws Any reading error
         */
         void parseMeasurements();
+
+        /// @brief Get sensor reading data (read only)
+        const std::vector<Measurement<TYPE, M>>& getMeasurementData();
 
         using iterator       = std::vector<Measurement<TYPE, M>>::iterator;
         using const_iterator = std::vector<Measurement<TYPE, M>>::const_iterator;

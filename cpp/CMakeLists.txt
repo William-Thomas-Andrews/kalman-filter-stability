@@ -1,7 +1,9 @@
 file(GLOB KF_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/kf/*.cpp)
 
 add_library(kf_core ${KF_SOURCES})
+
 target_include_directories(kf_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
 target_compile_options(kf_core PRIVATE
   $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>)
 
