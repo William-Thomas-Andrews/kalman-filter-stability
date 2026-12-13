@@ -289,6 +289,75 @@ void Matrix<TYPE, M, N>::swap_rows(const int8_t R1, const int8_t R2) {
 }
 
 template <typename TYPE, int8_t M, int8_t N, int8_t P, int8_t Q>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+Matrix<TYPE, P, Q> gaussianElimination(Matrix<TYPE, M, N>& A, Matrix<TYPE, P, Q>& B) requires(N==P) {
+    // Create X in: AX = B
+    Matrix<TYPE, P, Q> X = B;
+
+    constexpr double eps = 1e-16;
+
+    // Solve for X
+    for (int8_t R1 = 0; R1 < M; R1++) {
+        // Find pivot != zero if not there already
+        if (std::abs(static_cast<double>(A[R1, R1])) < eps) {
+            bool success = false;
+            for (int8_t i = R1 + 1; i < M; i++) {
+                if (A[i, R1] != TYPE{0}) {
+                    A.swap_rows(R1, i);
+                    X.swap_rows(R1, i);
+                    success = true;
+                    break;
+                }
+            }
+            if (!success) {
+                throw std::invalid_argument("Error: matrix singular.");
+            }
+        }
+        // Get divisor
+        TYPE divisor = A[R1, R1];
+
+        // If divisor equals one
+        if (std::abs(static_cast<double>(divisor) - 1.0) >= eps) {
+            A.divide_row(R1, divisor);
+            X.divide_row(R1, divisor);
+            flopCount += 2*N;
+        }
+
+        for (int8_t R2 = R1 + 1; R2 < M; R2++) {
+            if (std::abs(static_cast<double>(A[R2, R1])) >= eps) {
+                // Get necessary coefficient for R1
+                TYPE coef = -A[R2, R1];
+
+                // Add (coef * R1) + R2 -> R2
+                A.add_row_to(R1, R2, coef);
+                X.add_row_to(R1, R2, coef);
+                flopCount += 4*N;
+            }
+        }
+    }
+
+    // Eliminate non-diagonal elements
+    for (int8_t R1 = M - 1; R1 >= 0; R1--) {
+        // Check if pivot is zero
+        if (std::abs(static_cast<double>(A[R1, R1])) < eps) {
+            throw std::invalid_argument("Error: matrix singular.");
+        }
+        for (int8_t R2 = R1 - 1; R2 >= 0; R2--) {
+            // Get coefficient for
+            TYPE coef = -A[R2, R1];
+
+            // Add (coef * R1) + R2 -> R2
+            A.add_row_to(R1, R2, coef);
+            X.add_row_to(R1, R2, coef);
+            flopCount += 4*N;
+        }
+    }
+
+    return X;
+}
+
+template <typename TYPE, int8_t M, int8_t N, int8_t P, int8_t Q>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, Q> operator*(const Matrix<TYPE, M, N>& A, const Matrix<TYPE, P, Q>& B) {
     static_assert(N == P, "Matrix inner dimensions must match.");
     flopCount += 2ull * M * Q * P; // one multiply + one add per inner-product term
@@ -307,6 +376,7 @@ Matrix<TYPE, M, Q> operator*(const Matrix<TYPE, M, N>& A, const Matrix<TYPE, P, 
 }
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator*(const TYPE scalar, const Matrix<TYPE, M, N>& A) {
     flopCount += M * N;
     Matrix<TYPE, M, N> result{};
@@ -317,6 +387,7 @@ Matrix<TYPE, M, N> operator*(const TYPE scalar, const Matrix<TYPE, M, N>& A) {
 }
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator*(const Matrix<TYPE, M, N>& A, const TYPE scalar) {
     flopCount += M * N;
     Matrix<TYPE, M, N> result{};
@@ -327,6 +398,7 @@ Matrix<TYPE, M, N> operator*(const Matrix<TYPE, M, N>& A, const TYPE scalar) {
 }
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator+(const Matrix<TYPE, M, N>& operand1, const Matrix<TYPE, M, N>& operand2) {
     // TODO: compile time dimension check
     // TODO: SIMD stuff for time comparison??
@@ -339,6 +411,7 @@ Matrix<TYPE, M, N> operator+(const Matrix<TYPE, M, N>& operand1, const Matrix<TY
 }
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator-(const Matrix<TYPE, M, N>& operand1, const Matrix<TYPE, M, N>& operand2) {
     // TODO: compile time dimension check
     // TODO: SIMD stuff for time comparison??
@@ -351,6 +424,7 @@ Matrix<TYPE, M, N> operator-(const Matrix<TYPE, M, N>& operand1, const Matrix<TY
 }
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 std::ostream& operator<<(std::ostream& os, const Matrix<TYPE, M, N>& A) {
     os << '[';
     for (uint32_t i = 0; i < A.size(); i++) {
@@ -404,6 +478,11 @@ float64_t absoluteValue(float64_t input) {
     template Matrix<TYPE, ROWS, COLS> operator*(const Matrix<TYPE, ROWS, INNER>&,                \
                                                 const Matrix<TYPE, INNER, COLS>&);
 
+// (ROWS x INNER1) * (INNER2 x COLS) matrix gaussian solve: one line per shape used.
+#define KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, ROWS, INNER1, INNER2, COLS)                      \
+    template Matrix<TYPE, INNER2, COLS> gaussianElimination(Matrix<TYPE, ROWS, INNER1>&,           \
+                                                          Matrix<TYPE, INNER2, COLS>&);
+
 // Shapes used by the 2D Kalman filter (4 states, 2 measurements) and Sensor.
 #define KF_INSTANTIATE_MATRIX_SHAPES(TYPE) \
     KF_INSTANTIATE_MATRIX(TYPE, 2, 1)      \
@@ -415,12 +494,27 @@ float64_t absoluteValue(float64_t input) {
     KF_INSTANTIATE_MATMUL(TYPE, 2, 4, 1)   \
     KF_INSTANTIATE_MATMUL(TYPE, 2, 4, 2)   \
     KF_INSTANTIATE_MATMUL(TYPE, 2, 4, 4)   \
+    KF_INSTANTIATE_MATMUL(TYPE, 2, 2, 4)   \
+    KF_INSTANTIATE_MATMUL(TYPE, 2, 2, 2)   \
+    KF_INSTANTIATE_MATMUL(TYPE, 2, 2, 1)   \
     KF_INSTANTIATE_MATMUL(TYPE, 4, 2, 1)   \
     KF_INSTANTIATE_MATMUL(TYPE, 4, 2, 2)   \
     KF_INSTANTIATE_MATMUL(TYPE, 4, 2, 4)   \
     KF_INSTANTIATE_MATMUL(TYPE, 4, 4, 1)   \
     KF_INSTANTIATE_MATMUL(TYPE, 4, 4, 2)   \
-    KF_INSTANTIATE_MATMUL(TYPE, 4, 4, 4)
+    KF_INSTANTIATE_MATMUL(TYPE, 4, 4, 4)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 4, 4, 1)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 4, 4, 2)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 4, 4, 4)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 2, 2, 4)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 2, 2, 2)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 2, 2, 2, 1)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 2, 2, 1)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 2, 2, 2)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 2, 2, 4)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 4, 4, 1)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 4, 4, 2)   \
+    KF_INSTANTIATE_MAT_GAUSSIAN_SOVLE(TYPE, 4, 4, 4, 4)
 
 KF_FOR_EACH_FLOAT_TYPE(KF_INSTANTIATE_MATRIX_SHAPES)
 

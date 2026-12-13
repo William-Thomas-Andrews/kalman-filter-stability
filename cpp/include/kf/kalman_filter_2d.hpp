@@ -2,6 +2,7 @@
 
 #include "sensor.hpp"
 #include "kf/covariance_update.hpp"
+#include "cholesky.hpp"
 
 #include <vector>
 
@@ -17,6 +18,12 @@ struct StepResult {
     double y_err;        // |truth_y - x_hat_y|
     double l2_err;       // sqrt(x_err^2 + y_err^2)
     double p_asymmetry;  // max |P_ij - P_ji|; 0 for a perfectly symmetric covariance
+};
+
+/// @brief If cholesky is enabled for the algorithm
+enum class GainMethod  {
+    Basic,
+    Cholesky,
 };
 
 template <typename TYPE>
@@ -38,19 +45,17 @@ class KalmanFilter {
         /// @brief Run Kalman filter on input data
         /// @param form Covariance update formula to use
         /// @returns One result per measurement after the delay/history rows
-        std::vector<StepResult> run(Sensor<TYPE, M, N>& sensor, CovarianceUpdate form = CovarianceUpdate::Simple);
+        std::vector<StepResult> run(Sensor<TYPE, M, N>& sensor, CovarianceUpdate form = CovarianceUpdate::Simple, GainMethod gainMethod = GainMethod::Basic);
 
         /// @brief Run single step
-        StepResult runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form = CovarianceUpdate::Simple);
+        StepResult runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form = CovarianceUpdate::Simple, GainMethod gainMethod = GainMethod::Basic);
 
     private:
         /// @brief Filter predict step
         void predict();
 
         /// @brief Filter update step
-        void update(Matrix<TYPE, M, 1>& z, CovarianceUpdate form);
-
-        void update(Matrix<TYPE, M, 1>& z);
+        void update(Matrix<TYPE, M, 1>& z, CovarianceUpdate form, GainMethod gainMethod);
 
         // State estimate
         Matrix<TYPE, N, 1> x_hat;

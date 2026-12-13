@@ -82,26 +82,37 @@ class Matrix {
         static constexpr uint32_t numElements = M*N;
 };
 
+/// @brief Matrix-matrix gaussian elimination
+template <typename TYPE, int8_t M, int8_t N, int8_t P, int8_t Q>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
+Matrix<TYPE, P, Q> gaussianElimination(Matrix<TYPE, M, N>& A, Matrix<TYPE, P, Q>& B) requires(N==P);
+
 /// @brief Matrix-matrix multiplication
 template <typename TYPE, int8_t M, int8_t N, int8_t P, int8_t Q>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, Q> operator*(const Matrix<TYPE, M, N>& A, const Matrix<TYPE, P, Q>& B);
 
 /// @brief Scalar-matrix multiplication
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N>operator*(const TYPE scalar, const Matrix<TYPE, M, N>& A);
 
 /// @brief Matrix-scalar multiplication
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N>operator*(const Matrix<TYPE, M, N>& A, const TYPE scalar);
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator+(const Matrix<TYPE, M, N>& matrix1, const Matrix<TYPE, M, N>& matrix2);
 
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 Matrix<TYPE, M, N> operator-(const Matrix<TYPE, M, N>& matrix1, const Matrix<TYPE, M, N>& matrix2);
 
 /// @brief Print matrix elements as [a, b, ...]
 template <typename TYPE, int8_t M, int8_t N>
+requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
 std::ostream& operator<<(std::ostream& os, const Matrix<TYPE, M, N>& A);
 
 float16_t absoluteValue(float16_t input);

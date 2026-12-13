@@ -28,26 +28,27 @@ class Queue {
             ringBuffer = other.ringBuffer;
         }
 
-        /// @brief
+        /// @brief Push element to queue
         void push(T& value) {
             std::lock_guard<std::mutex> lk(mut);
             ringBuffer.push_back(value);
             dataCondition.notify_one();
         }
 
-        /// @brief
+        /// @brief Pop element from queue
         void pop() {
             std::lock_guard<std::mutex> lk(mut);
             ringBuffer.pop_front();
         }
 
+        /// @brief Signal queue shutdown (no more pops)
         void signalShutdown() {
             std::unique_lock<std::mutex> lk(mut);
             shutdown = true;
             dataCondition.notify_all();
         }
 
-        /// @brief
+        /// @brief Wait for queue not empty to pop
         bool wait_and_pop(T& value) {
             std::unique_lock<std::mutex> lk(mut);
             dataCondition.wait(lk, [this]{ return !ringBuffer.empty() || shutdown; });
@@ -58,7 +59,7 @@ class Queue {
             return false;
         }
 
-        /// @brief
+        /// @brief Attempt a pop from queue
         bool try_pop(T& value) {
             std::lock_guard<std::mutex> lk(mut);
             if (ringBuffer.empty()) {
@@ -69,7 +70,7 @@ class Queue {
             return true;
         }
 
-        /// @brief
+        /// @brief Attempt a pop from queue
         std::shared_ptr<T> try_pop() {
             std::lock_guard<std::mutex> lk(mut);
             if (ringBuffer.empty()) {

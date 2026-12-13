@@ -1,9 +1,12 @@
 // Minimal test runner (no external framework). Return nonzero on failure.
+#include "kf/cholesky.hpp"
 #include "utils/queue.hpp"
 #include "utils/ring_buffer.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -13,8 +16,11 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <random>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -345,6 +351,341 @@ void testQueueManyProducers() {
     report("Queue: 8 producers, 1 consumer: every item arrives once, in order", ok, why);
 }
 
+// ---------------------------------------------------------------------------
+// Cholesky: for a symmetric positive-definite A, kf::cholesky(A) must return a
+// lower-triangular L with A = L L^T. For anything else it must return an error
+// value: not throw, not hang, and not hand back an unusable L. Only 2x2 and
+// 4x4 are tested because those are the square shapes matrix.cpp instantiates.
+// ---------------------------------------------------------------------------
+
+template <typename T, int8_t n>
+using Square = kf::Matrix<T, n, n>;
+
+std::string num(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.9g", v);
+    return buf;
+}
+
+// Unit roundoff u = 2^-p for a p-bit significand (implicit bit included).
+template <typename T>
+constexpr double unitRoundoff() {
+    if constexpr (std::is_same_v<T, kf::float16_t>) {
+        return 0x1p-11;
+    } else if constexpr (std::is_same_v<T, kf::float32_t>) {
+        return 0x1p-24;
+    } else {
+        return 0x1p-53;
+    }
+}
+
+// gamma_k = k u / (1 - k u): bounds the relative error of k rounded operations.
+constexpr double roundingGamma(int k, double u) {
+    return k * u / (1.0 - k * u);
+}
+
+// Row-major values computed in double, rounded to T.
+template <typename T, int8_t n>
+Square<T, n> makeMatrix(const std::vector<double>& rowMajor) {
+    std::vector<T> values;
+    values.reserve(rowMajor.size());
+    for (double v : rowMajor) {
+        values.push_back(static_cast<T>(v));
+    }
+    return Square<T, n>(values);
+}
+
+template <typename T, int8_t n>
+double entry(const Square<T, n>& A, int i, int j) {
+    return static_cast<double>(A[static_cast<int8_t>(i), static_cast<int8_t>(j)]);
+}
+
+// B B^T for an n x n row-major B, computed in double (exact for small integers).
+std::vector<double> timesOwnTranspose(const std::vector<double>& B, int n) {
+    std::vector<double> A(static_cast<size_t>(n * n), 0.0);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            for (int k = 0; k < n; k++) {
+                A[i * n + j] += B[i * n + k] * B[j * n + k];
+            }
+        }
+    }
+    return A;
+}
+
+// Factors whose every intermediate value is a small integer.
+const std::vector<double> kExactL2 = {2, 0,
+                                      1, 3};
+const std::vector<double> kExactL4 = {2, 0, 0, 0,
+                                      1, 3, 0, 0,
+                                     -1, 2, 1, 0,
+                                      0, 1, -2, 2};
+
+enum class CholeskyOutcome { Factored, Rejected, Threw, TimedOut };
+
+template <typename T, int8_t n>
+struct CholeskyRun {
+    CholeskyOutcome outcome = CholeskyOutcome::TimedOut;
+    Square<T, n> L;
+    std::string detail; // error text, exception text, or timeout note
+};
+
+// Turns whatever error type cholesky returns into text for failure messages.
+template <typename E>
+std::string errorText(const E& e) {
+    if constexpr (std::is_convertible_v<const E&, std::string>) {
+        return std::string(e);
+    } else if constexpr (requires(std::ostream& os) { os << e; }) {
+        std::ostringstream os;
+        os << e;
+        return os.str();
+    } else {
+        return "(error value with no text)";
+    }
+}
+
+// Runs kf::cholesky on its own thread with a time limit, so a hang or an
+// exception shows up as a failed test instead of stopping the whole run.
+template <typename T, int8_t n>
+CholeskyRun<T, n> runCholesky(const Square<T, n>& A) {
+    auto input = std::make_shared<Square<T, n>>(A);
+    auto run = std::make_shared<CholeskyRun<T, n>>();
+    std::string why;
+    const bool finished = finishesWithin(500ms, [input, run] {
+        auto result = kf::cholesky(*input);
+        if (result) {
+            run->L = result.value();
+            run->outcome = CholeskyOutcome::Factored;
+        } else {
+            run->detail = errorText(result.error());
+            run->outcome = CholeskyOutcome::Rejected;
+        }
+    }, why);
+    if (!finished) {
+        // A timed-out thread may still write to `run`, so report from a fresh object.
+        CholeskyRun<T, n> failed;
+        failed.outcome = why.starts_with("threw") ? CholeskyOutcome::Threw : CholeskyOutcome::TimedOut;
+        failed.detail = why;
+        return failed;
+    }
+    return *run;
+}
+
+template <typename T, int8_t n>
+std::string outcomeText(const CholeskyRun<T, n>& run) {
+    switch (run.outcome) {
+        case CholeskyOutcome::Factored: {
+            std::ostringstream os;
+            os << "returned L = " << run.L;
+            return os.str();
+        }
+        case CholeskyOutcome::Rejected:
+            return "returned an error: " + run.detail;
+        case CholeskyOutcome::Threw:    // detail reads "threw: <message>"
+        case CholeskyOutcome::TimedOut: // detail reads "did not finish within ..."
+            return run.detail;
+    }
+    return run.detail;
+}
+
+// Checks that L is a usable Cholesky factor of A: finite, lower-triangular,
+// positive diagonal, and A - L L^T within the backward-error bound for T
+// (Higham, "Accuracy and Stability of Numerical Algorithms", Thm 10.3):
+//   |A - L L^T|_ij <= gamma_{n+1} (|L||L^T|)_ij <= gamma_{n+1} / (1 - gamma_{n+1}) * sqrt(a_ii a_jj)
+// plus gamma_n in double for this check's own computation of L L^T.
+template <typename T, int8_t n>
+bool isValidFactor(const Square<T, n>& A, const Square<T, n>& L, std::string& why) {
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            const double lij = entry(L, i, j);
+            const std::string at = "L[" + std::to_string(i) + "," + std::to_string(j) + "] = " + num(lij);
+            if (!std::isfinite(lij)) {
+                why = at + ", which is not finite";
+                return false;
+            }
+            if (j > i && lij != 0.0) {
+                why = at + ", but L must be lower-triangular";
+                return false;
+            }
+            if (j == i && !(lij > 0.0)) {
+                why = at + ", but the diagonal must be positive";
+                return false;
+            }
+        }
+    }
+    const double g = roundingGamma(n + 1, unitRoundoff<T>());
+    const double bound = g / (1.0 - g) + roundingGamma(n, unitRoundoff<double>());
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            double llt = 0.0;
+            for (int k = 0; k < n; k++) {
+                llt += entry(L, i, k) * entry(L, j, k);
+            }
+            const double a = entry(A, i, j);
+            const double allowed = bound * std::sqrt(entry(A, i, i) * entry(A, j, j));
+            if (std::abs(a - llt) > allowed) {
+                const std::string ij = "[" + std::to_string(i) + "," + std::to_string(j) + "]";
+                why = "(L L^T)" + ij + " = " + num(llt) + " but A" + ij + " = " + num(a) + ": off by " +
+                      num(std::abs(a - llt)) + ", the rounding bound for " + kf::precisionName<T>() +
+                      " allows " + num(allowed);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+template <typename T>
+std::string choleskyLabel(const std::string& what) {
+    return std::string("Cholesky<") + kf::precisionName<T>() + ">: " + what;
+}
+
+std::string sizeName(int n) {
+    return std::to_string(n) + "x" + std::to_string(n);
+}
+
+// Every intermediate value is a small integer, so correctly rounded
+// + - * / sqrt (which IEEE 754 guarantees) must reproduce L exactly.
+template <typename T, int8_t n>
+void testCholeskyExact(const std::vector<double>& expectedL) {
+    const auto run = runCholesky<T, n>(makeMatrix<T, n>(timesOwnTranspose(expectedL, n)));
+    std::string why;
+    bool ok = run.outcome == CholeskyOutcome::Factored;
+    if (!ok) {
+        why = "cholesky " + outcomeText(run);
+    }
+    for (int i = 0; ok && i < n; i++) {
+        for (int j = 0; ok && j < n; j++) {
+            if (entry(run.L, i, j) != expectedL[i * n + j]) {
+                ok = false;
+                why = "L[" + std::to_string(i) + "," + std::to_string(j) + "] = " + num(entry(run.L, i, j)) +
+                      ", expected exactly " + num(expectedL[i * n + j]) + " (differs by " +
+                      num(entry(run.L, i, j) - expectedL[i * n + j]) + ")";
+            }
+        }
+    }
+    report(choleskyLabel<T>("integer " + sizeName(n) + " factors exactly").c_str(), ok, why);
+}
+
+// Random well-conditioned SPD matrices: A = B B^T + n I, B uniform in [-1, 1].
+template <typename T, int8_t n>
+void testCholeskyRandomSpd() {
+    constexpr int kMatrices = 50;
+    std::mt19937 gen(12345);
+    // mt19937's raw output is the same on every platform; uniform_real_distribution's is not.
+    auto uniform = [&gen] { return static_cast<double>(gen()) / 4294967296.0 * 2.0 - 1.0; };
+
+    std::string why;
+    bool ok = true;
+    for (int m = 0; ok && m < kMatrices; m++) {
+        std::vector<double> B(static_cast<size_t>(n * n));
+        for (double& b : B) {
+            b = uniform();
+        }
+        std::vector<double> values = timesOwnTranspose(B, n);
+        for (int i = 0; i < n; i++) {
+            values[i * n + i] += n;
+        }
+        const auto A = makeMatrix<T, n>(values);
+        const auto run = runCholesky<T, n>(A);
+        if (run.outcome != CholeskyOutcome::Factored) {
+            ok = false;
+            why = "matrix #" + std::to_string(m) + ": cholesky " + outcomeText(run);
+        } else if (!isValidFactor(A, run.L, why)) {
+            ok = false;
+            why = "matrix #" + std::to_string(m) + ": " + why;
+        }
+    }
+    report(choleskyLabel<T>(std::to_string(kMatrices) + " random SPD " + sizeName(n) +
+                            ": A = L L^T within the rounding bound").c_str(), ok, why);
+}
+
+// Appends a failure line to `why` unless cholesky returns an error value.
+template <typename T, int8_t n>
+bool rejects(const std::string& name, const std::vector<double>& values, std::string& why) {
+    const auto run = runCholesky<T, n>(makeMatrix<T, n>(values));
+    if (run.outcome == CholeskyOutcome::Rejected) {
+        return true;
+    }
+    why += (why.empty() ? "" : "\n      ") + name + ": cholesky " + outcomeText(run);
+    return false;
+}
+
+// Not positive definite: every case must come back as an error value.
+template <typename T>
+void testCholeskyRejects() {
+    std::vector<double> thirdPivotNegative = timesOwnTranspose(kExactL4, 4);
+    thirdPivotNegative[2 * 4 + 2] = 4; // third pivot becomes 4 - 1 - 4 = -1
+    std::vector<double> lastPivotNegative = timesOwnTranspose(kExactL4, 4);
+    lastPivotNegative[3 * 4 + 3] = 4;  // last pivot becomes 4 - 0 - 1 - 4 = -1
+
+    std::string why;
+    bool ok = true;
+    ok &= rejects<T, 2>("[[-1,0],[0,1]] (first pivot negative)", {-1, 0, 0, 1}, why);
+    ok &= rejects<T, 2>("zero matrix", {0, 0, 0, 0}, why);
+    ok &= rejects<T, 2>("[[1,1],[1,1]] (singular: second pivot exactly 0)", {1, 1, 1, 1}, why);
+    ok &= rejects<T, 4>("4x4 with third pivot -1", thirdPivotNegative, why);
+    ok &= rejects<T, 4>("4x4 with last pivot -1", lastPivotNegative, why);
+    report(choleskyLabel<T>("non-positive-definite input returns an error").c_str(), ok, why);
+}
+
+// Scaling A by 4^k must scale L by exactly 2^k: multiplying by a power of two
+// only changes exponents, so correctly rounded arithmetic rounds identically
+// at every scale (as long as nothing overflows or goes subnormal).
+template <typename T>
+void testCholeskyScaleInvariance() {
+    const std::vector<double> base = {3, 1,
+                                      1, 5};
+    const int k = std::is_same_v<T, kf::float16_t> ? 3 : 10; // keeps 4^k * A inside float16's range
+
+    std::string why;
+    const auto reference = runCholesky<T, 2>(makeMatrix<T, 2>(base));
+    bool ok = reference.outcome == CholeskyOutcome::Factored;
+    if (!ok) {
+        why = "unscaled [[3,1],[1,5]]: cholesky " + outcomeText(reference);
+    }
+    for (int sign : {+1, -1}) {
+        if (!ok) {
+            break;
+        }
+        const int power = sign * k;
+        std::vector<double> scaled = base;
+        for (double& v : scaled) {
+            v = std::ldexp(v, 2 * power);
+        }
+        const auto run = runCholesky<T, 2>(makeMatrix<T, 2>(scaled));
+        const std::string scaleName = "A * 2^" + std::to_string(2 * power);
+        if (run.outcome != CholeskyOutcome::Factored) {
+            ok = false;
+            why = scaleName + ": cholesky " + outcomeText(run);
+            break;
+        }
+        for (int i = 0; ok && i < 2; i++) {
+            for (int j = 0; ok && j < 2; j++) {
+                const double expected = std::ldexp(entry(reference.L, i, j), power);
+                if (entry(run.L, i, j) != expected) {
+                    ok = false;
+                    why = scaleName + ": L[" + std::to_string(i) + "," + std::to_string(j) + "] = " +
+                          num(entry(run.L, i, j)) + ", expected exactly " + num(expected) + " (2^" +
+                          std::to_string(power) + " times the unscaled L; differs by " +
+                          num(entry(run.L, i, j) - expected) + ")";
+                }
+            }
+        }
+    }
+    report(choleskyLabel<T>("scaling A by 4^k scales L by exactly 2^k").c_str(), ok, why);
+}
+
+template <typename T>
+void testCholesky() {
+    testCholeskyExact<T, 2>(kExactL2);
+    testCholeskyExact<T, 4>(kExactL4);
+    testCholeskyRandomSpd<T, 2>();
+    testCholeskyRandomSpd<T, 4>();
+    testCholeskyRejects<T>();
+    testCholeskyScaleInvariance<T>();
+}
+
 } // namespace
 
 int main() {
@@ -357,6 +698,12 @@ int main() {
     testQueueDrainsAfterShutdown();
     testQueueShutdownWakesWaitingConsumer();
     testQueueManyProducers();
+
+    // After the queue tests: a Cholesky test that times out leaves a spinning
+    // thread behind, which would slow down timing-sensitive tests.
+    testCholesky<kf::float16_t>();
+    testCholesky<kf::float32_t>();
+    testCholesky<kf::float64_t>();
 
     std::printf("%d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

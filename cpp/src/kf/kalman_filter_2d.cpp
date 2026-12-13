@@ -4,6 +4,7 @@
 #include "kf/precision.hpp"
 #include <algorithm>
 #include <cmath>
+#include <expected>
 #include <iostream>
 #include <iterator>
 #include <optional>
@@ -180,7 +181,7 @@ KalmanFilter<TYPE>::KalmanFilter(KalmanFilter&& other) noexcept {
 
 template <typename TYPE>
 requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
-std::vector<StepResult> KalmanFilter<TYPE>::run(Sensor<TYPE, M, N>& sensor, CovarianceUpdate form) {
+std::vector<StepResult> KalmanFilter<TYPE>::run(Sensor<TYPE, M, N>& sensor, CovarianceUpdate form, GainMethod gainMethod) {
     const auto first = std::next(sensor.begin(), delaySteps);
 
     std::vector<StepResult> results;
@@ -191,7 +192,7 @@ std::vector<StepResult> KalmanFilter<TYPE>::run(Sensor<TYPE, M, N>& sensor, Cova
         predict();
 
         // Update step
-        update(measurement->z, form);
+        update(measurement->z, form, gainMethod);
 
         // Calculate error (in double, so the error itself isn't rounded to TYPE)
         StepResult result;
@@ -216,12 +217,12 @@ std::vector<StepResult> KalmanFilter<TYPE>::run(Sensor<TYPE, M, N>& sensor, Cova
 
 template <typename TYPE>
 requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
-StepResult KalmanFilter<TYPE>::runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form) {
+StepResult KalmanFilter<TYPE>::runSingleStep(Measurement<TYPE, M>& measurement, CovarianceUpdate form, GainMethod gainMethod) {
     // Predict step
     predict();
 
     // Update step
-    update(measurement.z, form);
+    update(measurement.z, form, gainMethod);
 
     // Calculate error (in double, so the error itself isn't rounded to TYPE)
     StepResult result;
@@ -250,10 +251,32 @@ void KalmanFilter<TYPE>::predict() {
 
 template <typename TYPE>
 requires IsOneOf<TYPE, float16_t, float32_t, float64_t>
-void KalmanFilter<TYPE>::update(Matrix<TYPE, M, 1>& z, CovarianceUpdate form) {
+void KalmanFilter<TYPE>::update(Matrix<TYPE, M, 1>& z, CovarianceUpdate form, GainMethod gainMethod) {
     y_bar = z -  H * x_hat_prev;
     S = H * P_prev * Ht + R;
-    K = TYPE{1.5} * P_prev * Ht * S.inverse();
+    if (gainMethod == GainMethod::Cholesky) {
+        auto outChol = cholesky<TYPE, M, M>(S);
+        if (!outChol) {
+            K = {INFINITY}; // Propagate error to the Kalman gain, bah humbug!
+        } else {
+            Matrix<TYPE, M, M> L = outChol.value();
+            Matrix<TYPE, M, M> Lt = L.transpose();
+            
+            // L Lt Kt = 1.5 H P_prev_t
+            Matrix<TYPE, M, N> B = TYPE{1.5} * H * P_prev.transpose();
+
+            // L Y = B; solve for Y
+            Matrix<TYPE, M, N> Y = gaussianElimination<TYPE, M, M, M, N>(L, B);
+
+            // Lt Kt = Y; solve for Kt
+            Matrix<TYPE, M, N> Kt = gaussianElimination<TYPE, M, M, M, N>(Lt, Y);
+
+            // K = Kt.transpose()
+            K = Kt.transpose();
+        }
+    } else {
+        K = TYPE{1.5} * P_prev * Ht * S.inverse();
+    }
     x_hat = x_hat_prev + K * y_bar;
 
     Matrix<TYPE, N, N> IKH = I - K * H;

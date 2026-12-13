@@ -34,8 +34,12 @@ class Experiment {
         size_t measurementIndex = 0;
         KalmanFilter<TYPE> simpleFilter;
         KalmanFilter<TYPE> josephFilter;
+        KalmanFilter<TYPE> simpleFilterCholesky;
+        KalmanFilter<TYPE> josephFilterCholesky;
         std::vector<StepResult> simpleResult;
         std::vector<StepResult> josephResult;
+        std::vector<StepResult> simpleResultCholesky;
+        std::vector<StepResult> josephResultCholesky;
 };
 
 } // namespace kf

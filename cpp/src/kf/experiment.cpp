@@ -1,5 +1,6 @@
 #include "kf/experiment.hpp"
 #include "kf/flop_counter.hpp"
+#include "kf/kalman_filter_2d.hpp"
 #include "kf/precision.hpp"
 #include "kf/sensor.hpp"
 #include <chrono>
@@ -106,6 +107,8 @@ void Experiment<TYPE>::consumer() {
         // Kalman filter single step
         simpleResult.push_back(simpleFilter.runSingleStep(measurement, CovarianceUpdate::Simple));
         josephResult.push_back(josephFilter.runSingleStep(measurement, CovarianceUpdate::Joseph));
+        simpleResultCholesky.push_back(simpleFilterCholesky.runSingleStep(measurement, CovarianceUpdate::Simple, GainMethod::Cholesky));
+        josephResultCholesky.push_back(josephFilterCholesky.runSingleStep(measurement, CovarianceUpdate::Joseph, GainMethod::Cholesky));
     }
 }
 
@@ -118,6 +121,8 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
     // Set up filters
     simpleFilter = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
     josephFilter = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
+    simpleFilterCholesky = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
+    josephFilterCholesky = {0.5, 0.2, 0.0, 0.0, 0.00000008, 0.05, delaySteps};
 
     // Set 50 producer workers (reading and sending sensor measuremnts) that randomly go on and off such that 1-50 of them are active at one time, each reading the next piece of data, adding it to the queue each time
     const int numThreads = 100;
@@ -162,7 +167,9 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
     const std::vector<std::string> header = {
         "step",
         "simple_x_err", "simple_y_err", "simple_l2_err", "simple_p_asymmetry",
-        "joseph_x_err", "joseph_y_err", "joseph_l2_err", "joseph_p_asymmetry"};
+        "joseph_x_err", "joseph_y_err", "joseph_l2_err", "joseph_p_asymmetry",
+        "simple_chol_x_err", "simple_chol_y_err", "simple_chol_l2_err", "simple_chol_p_asymmetry",
+        "joseph_chol_x_err", "joseph_chol_y_err", "joseph_chol_l2_err", "joseph_chol_p_asymmetry"};
 
     // Keep only the last maxCsvRows steps (long-run behaviour); step numbers stay the real ones
     const size_t firstRow = simpleResult.size() > maxCsvRows ? simpleResult.size() - maxCsvRows : 0;
@@ -172,9 +179,13 @@ void Experiment<TYPE>::run(size_t maxCsvRows) {
     for (size_t i = firstRow; i < simpleResult.size(); i++) {
         const StepResult& s = simpleResult[i];
         const StepResult& j = josephResult[i];
+        const StepResult& s_c = simpleResultCholesky[i];
+        const StepResult& j_c = josephResultCholesky[i];
         rows.push_back({static_cast<double>(i + 1),
                         s.x_err, s.y_err, s.l2_err, s.p_asymmetry,
-                        j.x_err, j.y_err, j.l2_err, j.p_asymmetry});
+                        j.x_err, j.y_err, j.l2_err, j.p_asymmetry,
+                        s_c.x_err, s_c.y_err, s_c.l2_err, s_c.p_asymmetry,
+                        j_c.x_err, j_c.y_err, j_c.l2_err, j_c.p_asymmetry});
     }
 
     const std::string fileName = std::string("results/kf_errors_") + precisionName<TYPE>() + ".csv";
