@@ -2,7 +2,6 @@
 # Usage:
 #   ./run.sh [args...]                 run the C++ executable
 #   ./run.sh cpp [args...]             same as above
-#   ./run.sh py <script.py> [args...]  run a script from python/scripts/ in .venv
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -10,10 +9,6 @@ mode="${1:-cpp}"
 [[ $# -gt 0 ]] && shift
 
 case "$mode" in
-  py)
-    script="${1:?need a script name, e.g. run_ratio_sweep.py}"; shift
-    PYTHONPATH="python${PYTHONPATH:+:$PYTHONPATH}" .venv/bin/python "python/scripts/$script" "$@"
-    ;;
   cpp)
     [[ -x build/bin/kfstab ]] || ./build.sh
     build/bin/kfstab "$@"

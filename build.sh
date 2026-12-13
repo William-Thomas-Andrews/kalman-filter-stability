@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Usage: ./build.sh [debug|release] [--clean] [--test] [--python]
+# Usage: ./build.sh [debug|release] [--clean] [--test] ]
 #   --clean   wipe build/ first
 #   --test    run C++ tests after building
-#   --python  create .venv and install python/requirements.txt
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,7 +13,6 @@ for arg in "$@"; do
     release)  BUILD_TYPE=Release ;;
     --clean)  CLEAN=1 ;;
     --test)   TEST=1 ;;
-    --python) PY=1 ;;
     *) echo "unknown arg: $arg"; exit 1 ;;
   esac
 done
@@ -47,9 +45,3 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE="$BUILD_TYPE" ${SDKROOT:+-DCMAKE_OSX_SYSR
 cmake --build build -j
 
 [[ $TEST -eq 1 ]] && ctest --test-dir build --output-on-failure
-
-if [[ $PY -eq 1 ]]; then
-  [[ -d .venv ]] || python3 -m venv .venv
-  .venv/bin/pip install --upgrade pip
-  .venv/bin/pip install -r python/requirements.txt
-fi
